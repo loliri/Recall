@@ -1,6 +1,9 @@
+import mimetypes
+import os
+import re
 from threading import Thread
 
-from flask import Flask, render_template_string, request, send_from_directory
+from flask import Flask, render_template_string, request, send_from_directory, abort
 from jinja2 import BaseLoader
 
 from config import appdata_folder, screenshots_path
@@ -9,6 +12,9 @@ from screenshot import record_screenshots_thread
 from utils import human_readable_time, timestamp_to_human_readable
 
 app = Flask(__name__, static_folder=None)
+
+# Python 的 mimetypes 不一定认识 .avif，显式注册，避免返回 application/octet-stream
+mimetypes.add_type("image/avif", ".avif")
 
 app.jinja_env.filters["human_readable_time"] = human_readable_time
 app.jinja_env.filters["timestamp_to_human_readable"] = timestamp_to_human_readable
@@ -571,7 +577,7 @@ def timeline():
           slot.querySelector('.app-name').textContent = ev.app;
           slot.querySelector('.win-title').textContent = ev.title;
           const img = slot.querySelector('img');
-          const imgSrc = '/shots/' + ev.ts + '_' + mi + '.webp';
+          const imgSrc = '/shots/' + ev.ts + '_' + mi;
 
           // 如果图片路径改变，重新加载并获取尺寸
           if (img.src !== imgSrc) {
@@ -647,10 +653,12 @@ def search():
     entries = get_all_entries()
 
     if q:
-        ql = q.lower()
+        # normalize：去空格/标点 + 小写，让 "HD R" 匹配 "HDR" 这类
+        norm = lambda s: re.sub(r'[\s\W]+', '', (s or '')).lower()
+        qn = norm(q)
         entries = [
             e for e in entries
-            if ql in e.app.lower() or ql in e.title.lower()
+            if qn in norm(e.app) or qn in norm(e.title) or qn in norm(e.text)
         ]
 
     return render_template_string(
@@ -665,8 +673,8 @@ def search():
   <div class="card-grid">
     {% for entry in entries %}
     <div class="img-card">
-      <div class="thumb-wrap" onclick="openLightbox('/shots/{{ entry.timestamp }}_{{ entry.monitor_index }}.webp')">
-        <img src="/shots/{{ entry.timestamp }}_{{ entry.monitor_index }}.webp" loading="lazy" alt="">
+      <div class="thumb-wrap" onclick="openLightbox('/shots/{{ entry.timestamp }}_{{ entry.monitor_index }}')">
+        <img src="/shots/{{ entry.timestamp }}_{{ entry.monitor_index }}" loading="lazy" alt="">
       </div>
       <div class="meta">
         <span class="mon-badge">屏{{ entry.monitor_index + 1 }}</span>
@@ -688,9 +696,14 @@ def search():
     )
 
 
-@app.route("/shots/<filename>")
-def serve_image(filename):
-    return send_from_directory(screenshots_path, filename)
+@app.route("/shots/<name>")
+def serve_image(name):
+    # name 是不带扩展名的 key（{ts}_{mi}）：优先返回 AVIF，找不到回退历史 WebP
+    for ext in ("avif", "webp"):
+        candidate = f"{name}.{ext}"
+        if os.path.isfile(os.path.join(screenshots_path, candidate)):
+            return send_from_directory(screenshots_path, candidate)
+    abort(404)
 
 
 if __name__ == "__main__":

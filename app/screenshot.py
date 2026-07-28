@@ -6,12 +6,15 @@ import mss
 import numpy as np
 from PIL import Image
 
+import pillow_avif  # noqa: F401  注册 AVIF 编解码器，使 Image.save 支持 format="AVIF"
+
 from config import screenshots_path, args
 from database import insert_entry, insert_monitor_snapshot
 from utils import (
     get_active_app_name,
     get_active_window_title,
 )
+from ocr import extract_text_from_image
 
 
 def mean_structured_similarity_index(
@@ -88,18 +91,19 @@ def cleanup_old_data(days: int = 10) -> None:
 
     cutoff_time = int(time.time()) - (days * 24 * 60 * 60)
 
-    # 删除旧的截图文件
-    pattern = os.path.join(screenshots_path, "*.webp")
-    for filepath in glob.glob(pattern):
-        try:
-            filename = os.path.basename(filepath)
-            timestamp_str = filename.split('.')[0].split('_')[0]  # 提取时间戳
-            timestamp = int(timestamp_str)
-            if timestamp < cutoff_time:
-                os.remove(filepath)
-                print(f"Deleted old screenshot: {filename}")
-        except (ValueError, IndexError, OSError) as e:
-            print(f"Error processing file {filepath}: {e}")
+    # 删除旧的截图文件（AVIF 与历史 WebP 都要清理）
+    for ext in ("avif", "webp"):
+        pattern = os.path.join(screenshots_path, f"*.{ext}")
+        for filepath in glob.glob(pattern):
+            try:
+                filename = os.path.basename(filepath)
+                timestamp_str = filename.split('.')[0].split('_')[0]  # 提取时间戳
+                timestamp = int(timestamp_str)
+                if timestamp < cutoff_time:
+                    os.remove(filepath)
+                    print(f"Deleted old screenshot: {filename}")
+            except (ValueError, IndexError, OSError) as e:
+                print(f"Error processing file {filepath}: {e}")
 
     # 删除数据库中的旧记录(同时清理 entries 和 monitor_snapshots)
     delete_old_entries(cutoff_time)
@@ -122,12 +126,17 @@ def save_single_screenshot(
     active_window_title = get_active_window_title() or "Unknown Title"
     
     image = Image.fromarray(screenshot)
-    filename = f"{timestamp}_{monitor_index}.webp"
+    filename = f"{timestamp}_{monitor_index}.avif"
     filepath = os.path.join(screenshots_path, filename)
-    
+
     try:
-        image.save(filepath, format="webp", quality=50)
-        insert_entry(timestamp, monitor_index, active_app_name, active_window_title)
+        image.save(filepath, format="AVIF", quality=50, speed=8)
+        try:
+            text = extract_text_from_image(screenshot)
+        except Exception as e:
+            print(f"Warning: OCR failed for {filename}: {e}")
+            text = ""
+        insert_entry(timestamp, monitor_index, active_app_name, active_window_title, text=text)
         return True
     except Exception as e:
         print(f"Warning: Failed to save screenshot {filename}: {e}")
@@ -149,13 +158,14 @@ def save_snapshot_batch(
 
     for i, screenshot in enumerate(screenshots):
         image = Image.fromarray(screenshot)
-        filename = f"{timestamp}_{i}.webp"
+        filename = f"{timestamp}_{i}.avif"
         filepath = os.path.join(screenshots_path, filename)
         try:
             image.save(
                 filepath,
-                format="webp",
+                format="AVIF",
                 quality=50,
+                speed=8,
             )
         except Exception:
             print(f"Warning: Failed to save screenshot {filename}")
@@ -163,7 +173,12 @@ def save_snapshot_batch(
 
         # 所有屏幕共享同一时刻的前台窗口信息，语义比逐屏独立识别更明确。
         if force_save:
-            insert_entry(timestamp, i, active_app_name, active_window_title)
+            try:
+                text = extract_text_from_image(screenshot)
+            except Exception as e:
+                print(f"Warning: OCR failed for {filename}: {e}")
+                text = ""
+            insert_entry(timestamp, i, active_app_name, active_window_title, text=text)
 
     return [np.copy(screenshot) for screenshot in screenshots]
 

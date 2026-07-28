@@ -5,7 +5,7 @@ from typing import List
 from config import db_path
 
 # Define the structure of a database entry using namedtuple
-Entry = namedtuple("Entry", ["timestamp", "monitor_index", "app", "title"])
+Entry = namedtuple("Entry", ["timestamp", "monitor_index", "app", "title", "text"])
 Snapshot = namedtuple("Snapshot", ["timestamp", "monitor_count"])
 
 
@@ -23,6 +23,7 @@ def _ensure_entries_schema(conn: sqlite3.Connection) -> None:
                    monitor_index INTEGER NOT NULL DEFAULT 0,
                    app TEXT NOT NULL,
                    title TEXT NOT NULL,
+                   text TEXT NOT NULL DEFAULT '',
                    PRIMARY KEY (timestamp, monitor_index)
                )"""
         )
@@ -30,7 +31,7 @@ def _ensure_entries_schema(conn: sqlite3.Connection) -> None:
         return
 
     columns = [row[1] for row in cursor.execute("PRAGMA table_info(entries)").fetchall()]
-    desired_columns = ["timestamp", "monitor_index", "app", "title"]
+    desired_columns = ["timestamp", "monitor_index", "app", "title", "text"]
     if columns == desired_columns:
         return
 
@@ -41,6 +42,7 @@ def _ensure_entries_schema(conn: sqlite3.Connection) -> None:
                monitor_index INTEGER NOT NULL DEFAULT 0,
                app TEXT NOT NULL,
                title TEXT NOT NULL,
+               text TEXT NOT NULL DEFAULT '',
                PRIMARY KEY (timestamp, monitor_index)
            )"""
     )
@@ -89,7 +91,7 @@ def get_all_entries() -> List[Entry]:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT timestamp, monitor_index, app, title FROM entries ORDER BY timestamp DESC"
+                "SELECT timestamp, monitor_index, app, title, text FROM entries ORDER BY timestamp DESC"
             )
             results = cursor.fetchall()
             for row in results:
@@ -99,6 +101,7 @@ def get_all_entries() -> List[Entry]:
                         monitor_index=row["monitor_index"],
                         app=row["app"],
                         title=row["title"],
+                        text=row["text"] if row["text"] is not None else "",
                     )
                 )
     except sqlite3.Error as e:
@@ -120,16 +123,18 @@ def get_timestamps() -> List[int]:
     return timestamps
 
 
-def insert_entry(timestamp: int, monitor_index: int, app: str, title: str) -> bool:
+def insert_entry(
+    timestamp: int, monitor_index: int, app: str, title: str, text: str = ""
+) -> bool:
     """插入一条截图记录（屏幕变化事件）。冲突时忽略。"""
     try:
         with sqlite3.connect(db_path) as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO entries (timestamp, monitor_index, app, title)
-                   VALUES (?, ?, ?, ?)
+                """INSERT INTO entries (timestamp, monitor_index, app, title, text)
+                   VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT(timestamp, monitor_index) DO NOTHING""",
-                (timestamp, monitor_index, app, title),
+                (timestamp, monitor_index, app, title, text),
             )
             conn.commit()
             return cursor.rowcount > 0
@@ -206,14 +211,15 @@ def cleanup_orphaned_entries(screenshots_path: str) -> int:
             # 获取所有entries
             cursor.execute("SELECT timestamp, monitor_index FROM entries")
             all_entries = cursor.fetchall()
-            
+
             orphaned = []
             for ts, mi in all_entries:
-                filename = f"{ts}_{mi}.webp"
-                filepath = os.path.join(screenshots_path, filename)
-                if not os.path.exists(filepath):
+                avif = os.path.join(screenshots_path, f"{ts}_{mi}.avif")
+                webp = os.path.join(screenshots_path, f"{ts}_{mi}.webp")
+                # AVIF 或 WebP 任一存在即视为非孤立（兼容新旧格式）
+                if not (os.path.exists(avif) or os.path.exists(webp)):
                     orphaned.append((ts, mi))
-            
+
             # 删除孤立记录
             for ts, mi in orphaned:
                 cursor.execute(
@@ -221,13 +227,13 @@ def cleanup_orphaned_entries(screenshots_path: str) -> int:
                     (ts, mi)
                 )
                 deleted_count += 1
-            
+
             # 清理没有任何entries的snapshots
             cursor.execute("""
-                DELETE FROM monitor_snapshots 
+                DELETE FROM monitor_snapshots
                 WHERE timestamp NOT IN (SELECT DISTINCT timestamp FROM entries)
             """)
-            
+
             conn.commit()
             if deleted_count > 0:
                 print(f"Cleaned up {deleted_count} orphaned database entries")

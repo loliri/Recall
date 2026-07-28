@@ -74,7 +74,7 @@ python app.py --storage-path /path/to/storage
 
 ```
 ~/Documents/Programming/recall/  # 可在 config.py 修改
-├── screenshots/                 # 截图文件 (.webp格式)
+├── screenshots/                 # 截图文件 (.avif格式，读取兼容历史 .webp)
 ├── logs/                        # 运行日志
 └── recall.db                    # SQLite数据库
 ```
@@ -130,7 +130,7 @@ DATA_ROOT_DIR = os.path.join(os.path.expanduser("~"), "your", "custom", "path")
 ## 📊 性能特性
 
 - **智能截图**：只在有变化时保存，大幅减少存储占用
-- **WebP压缩**：质量50%，平衡质量和文件大小
+- **AVIF压缩**：quality=50、speed=8，压缩率优于 WebP，且读取时自动回退历史 .webp
 - **独立监控**：每个屏幕独立检测和保存
 - **自动清理**：定期删除旧数据，避免磁盘占满
 
